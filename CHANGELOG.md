@@ -53,6 +53,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versions:
   sizes against the print" warning. A mesh holding several parts is split
   into its separate pieces, picked like the solids of a Part object (largest
   first, or the one you clicked).
+- **An ID that gets wider behind a smaller hole is reported** (#4). STEP, STL and
+  3MF import warn, e.g. *the ID opens out to X0.525 behind the X0.1875 hole at
+  Z-0.015*, and suggest Flip (Z0 at the other end) or cutting it from that end
+  as a second operation. ID Rough and Finish give the same warning for shapes
+  typed on F2. Warnings only (a back-boring bar can cut it); no change to any
+  program.
 
 ### Changed
 - Each operation type is one file in `operations/` (dataclass, labels, menu

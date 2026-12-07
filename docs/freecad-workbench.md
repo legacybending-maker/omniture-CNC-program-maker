@@ -34,7 +34,7 @@ Goal: ship omniturn-cam as a FreeCAD add-on as well as the standalone app, from 
 - 3 solids are coil springs (82–92 % free-form surface). The OCP section **hung** on one of them. The core now refuses any solid that is more than 50 % free-form, with a clear message, before trying to cut it.
 - A fully turned part gets 1 cut instead of 12 (the 12-angle search only runs when flats or cross holes are found). The whole assembly imports in ~10 s.
 - Both kernels give identical profiles on all 12 solids.
-- PTD Nozzle: the ID opens out behind the .1875 orifice at the default Z0 end, so it would be bored from the other end. The undercut warning catches Z turning back toward the face, but not a bore that gets bigger behind a smaller hole (issue #4).
+- PTD Nozzle: the ID opens out behind the .1875 orifice at the default Z0 end, so it would be bored from the other end. The undercut warning catches Z turning back toward the face, but not a bore that gets bigger behind a smaller hole. Since issue #4 import warns about that too and suggests Flip; `tests/data/nozzle.step` is a fixture shaped like it.
 
 ## Tests
 - STEP fixtures in `tests/data/` (rebuild: `python tests/stepparts.py`); `test_stepimport.py` runs once per available kernel.
