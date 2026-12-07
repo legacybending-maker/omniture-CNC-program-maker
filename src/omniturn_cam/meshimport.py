@@ -28,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .stepimport import ImportResult, Seg, StepImportError, finish_loop
+from .stepimport import Axis, ImportResult, Seg, StepImportError, finish_loop
 
 MESH_SUFFIXES = {".stl", ".3mf"}
 FIT_TOL = 0.02  # mm: how far the fitted lines/arcs may stray from the mesh outline
@@ -55,11 +55,39 @@ class MeshBody:
 
 # ----------------------------------------------------------------------------- reading
 def _weld(tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """STL stores corners per triangle; merge shared corners into vertices."""
+    """Merge the corners of (m, 3, 3) per-triangle corner points into shared
+    vertices, and put the result in one canonical form.
+
+    Returns (vertices (n, 3), triangles (m, 3) of vertex numbers).
+
+    STL stores three corners per triangle, so shared corners have to be merged
+    before the mesh can be cut. Every mesh goes through here, whatever it came
+    from (STL, 3MF, a FreeCAD Mesh object), so that the same triangles always
+    give the same profile (issue #12). Two things make the form canonical:
+
+    - np.unique sorts the points, so point numbers follow the coordinates, not
+      the order some program happened to store them in;
+    - each triangle is turned to start at its lowest point number. Turning
+      (a, b, c) into (b, c, a) keeps the winding, so the facet still faces
+      the same way; swapping two corners would flip it inside out.
+
+    Why it matters: the cut walks the outline from the lowest-numbered edge,
+    and the greedy line/arc fit can split a corner a hair differently from a
+    different start. FreeCAD rotates the corners of every triangle when it
+    loads a mesh, which used to move one chamfer end about .00005".
+    """
     pts = tris.reshape(-1, 3)
     key = np.round(pts / 1e-6).astype(np.int64)
     _, first, inverse = np.unique(key, axis=0, return_index=True, return_inverse=True)
-    return pts[first], inverse.reshape(-1, 3)
+    faces = inverse.reshape(-1, 3)
+    # For each row, how far to turn it: the column of its smallest number.
+    # (k + [0, 1, 2]) % 3 lists the columns in their new order, and
+    # take_along_axis picks them row by row. Numpy "broadcasts" the (m, 1)
+    # shift against the (3,) column numbers into an (m, 3) table, so this is
+    # one vectorised step instead of a Python loop over thousands of rows.
+    shift = np.argmin(faces, axis=1)[:, None]
+    faces = np.take_along_axis(faces, (shift + np.arange(3)) % 3, axis=1)
+    return pts[first], faces
 
 
 def read_stl(path) -> list[MeshBody]:
@@ -109,10 +137,62 @@ def read_3mf(path) -> list[MeshBody]:
         if tr:
             m = np.array(tr.split(), dtype=np.float64).reshape(4, 3)
             v = v @ m[:3] + m[3] * scale
+        # The same canonical form as STL and FreeCAD meshes (see _weld), so a
+        # 3MF gives the same profile here as it does once loaded into FreeCAD.
+        v, f = _weld(v[f])
         bodies.append(MeshBody(len(bodies), oname, v, f))
     if not bodies:
         raise StepImportError(f"{Path(path).name} has no mesh objects")
     return bodies
+
+
+def mesh_from_triangles(name: str, points, triangles) -> MeshBody:
+    """A MeshBody from triangles that are already in memory, e.g. a FreeCAD Mesh object.
+
+    Args:
+        name: what to call the body in messages and in the job description.
+        points: the vertices, a sequence of (x, y, z) in mm. Anything that
+            iterates as three numbers works, FreeCAD's App.Vector included.
+        triangles: one (i, j, k) index triple into ``points`` per facet.
+
+    Raises StepImportError if there are no triangles, a point isn't three
+    finite numbers, or a triangle names a vertex that doesn't exist.
+
+    Why check at all: these numbers come from outside the core (another
+    program's mesh), and the axis search does linear algebra on them. A NaN
+    there doesn't raise, it quietly poisons every result, and an index past
+    the end would raise a bare numpy IndexError that says nothing useful to
+    the operator. Validating at the boundary ("fail fast") turns both into one
+    clear message before any work is done.
+    """
+    try:
+        # tuple(p) unpacks App.Vector and plain tuples alike, so this function
+        # doesn't need to know about FreeCAD (the core must not import it).
+        vertices = np.array([tuple(p) for p in points], dtype=np.float64)
+        tris = np.array([tuple(t) for t in triangles], dtype=np.int64)
+    except (TypeError, ValueError) as e:
+        raise StepImportError(f"{name}: the mesh data can't be read as triangles ({e})") from e
+    if len(tris) == 0:
+        raise StepImportError(f"{name} has no triangles")
+    # Check the shape rather than reshape(-1, 3): reshape would quietly turn six
+    # (x, y) pairs into four (x, y, z) points, a wrong mesh instead of an error.
+    # .ndim is the number of dimensions, .shape their sizes: (n, 3) is n rows of 3.
+    if vertices.ndim != 2 or vertices.shape[1] != 3 or tris.ndim != 2 or tris.shape[1] != 3:
+        raise StepImportError(f"{name}: mesh points must be (x, y, z) and triangles three point numbers each")
+    if not np.isfinite(vertices).all():
+        raise StepImportError(f"{name} has mesh points that aren't numbers (NaN or infinite)")
+    if tris.min() < 0 or tris.max() >= len(vertices):
+        raise StepImportError(f"{name} has triangles that refer to points that don't exist")
+    # Renumber exactly the way read_stl does: expand to one corner list per
+    # triangle (vertices[tris] picks rows by index, giving shape (m, 3, 3)) and
+    # weld it again. The triangles are already indexed, so why bother? FreeCAD
+    # numbers points and orders corners its own way, and the result of the cut
+    # depends on that numbering (_weld explains how). Putting every mesh into
+    # one canonical form first makes the profile depend only on the triangles,
+    # not on which program numbered them: the same idea as the post's "same
+    # job in, same bytes out" rule.
+    vertices, tris = _weld(vertices[tris])
+    return MeshBody(0, name, vertices, tris)
 
 
 _CACHE: dict = {}
@@ -496,12 +576,45 @@ def _merge_arcs(segs: list[Seg], P, tol) -> list[Seg]:
 def import_mesh(
     path, body_index: int | None = None, units: str = "inch", flip: bool = False, tol: float = FIT_TOL
 ) -> ImportResult:
+    """Read an STL or 3MF file and return the OD/ID profiles of one object in it.
+
+    Args:
+        path: the .stl or .3mf file.
+        body_index: which object, for a 3MF holding several (None = the only one).
+        units: "inch" or "metric", the units the profiles are written in.
+        flip: put Z0 at the other end of the part.
+        tol: how far (mm) the fitted lines and arcs may stray from the mesh.
+
+    Raises StepImportError when the file can't be read, holds several objects
+    and none was chosen, or the object doesn't look like a turned part.
+    """
     bodies = read_mesh(path)
     if body_index is None:
         if len(bodies) > 1:
             raise StepImportError(f"{Path(path).name} has {len(bodies)} objects - choose one")
         body_index = 0
-    body = bodies[body_index]
+    # Reading the file and turning a mesh into profiles are two separate jobs, so
+    # they are two functions. The FreeCAD workbench already has the triangles in
+    # memory (an imported Mesh object) and calls import_mesh_body directly; both
+    # front ends then share every line of the axis search and the fitting below,
+    # so a part gives the same profile whichever one the operator used (issue #12).
+    return import_mesh_body(bodies[body_index], units, flip, tol)
+
+
+def import_mesh_body(body: MeshBody, units: str = "inch", flip: bool = False, tol: float = FIT_TOL) -> ImportResult:
+    """OD/ID profiles from one mesh already in memory.
+
+    Args:
+        body: the triangles, vertices in mm in the model's own coordinates.
+        units, flip, tol: as for import_mesh.
+
+    Returns an ImportResult whose ``axis`` and ``radial`` say where the cut lies
+    in the model, so a CAD front end can draw the profile on the part (the
+    FreeCAD workbench does; the standalone app ignores them).
+
+    Raises StepImportError when the mesh doesn't look like a turned part or the
+    cut through its axis gives nothing.
+    """
     c, d, odd = find_mesh_axis(body)
     warnings = ["imported from a mesh: sizes are only as good as the mesh. Check them against the print"]
     if odd > 0.002:
@@ -544,6 +657,25 @@ def import_mesh(
     if areas and (max(areas) - min(areas)) > 1e-3 * max(areas) and odd <= 0.002:
         warnings.append("the outline changes around the axis - the fullest cut was used")
     loop = fit_polyline(main, tol)
+    # The cut's in-plane r+ direction, rebuilt from its angle exactly as the loop
+    # above built it. _section measured every (z, r) point from c along d and u,
+    # which is the same convention ImportResult.to_model uses with axis.loc,
+    # axis.dir and radial, so a profile point maps back onto the mesh.
+    u = math.cos(th) * u0 + math.sin(th) * w0
+    # float() turns numpy scalars into plain Python numbers. ImportResult is a
+    # plain dataclass shared with STEP import; keeping numpy types out of it
+    # means nothing downstream (JSON in the FreeCAD document, comparisons in
+    # tests) has to know numpy was involved.
+    axis = Axis(tuple(float(x) for x in c), tuple(float(x) for x in d))
+    radial = tuple(float(x) for x in u)
     return finish_loop(
-        loop, flip, units, warnings, body.name, round(math.degrees(th) % 360, 1), tol=max(10 * tol, 0.05)
+        loop,
+        flip,
+        units,
+        warnings,
+        body.name,
+        round(math.degrees(th) % 360, 1),
+        tol=max(10 * tol, 0.05),
+        axis=axis,
+        radial=radial,
     )
