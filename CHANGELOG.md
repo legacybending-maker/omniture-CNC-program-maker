@@ -167,6 +167,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versions:
   `~/.config/omniturn-cam/omniturn-cam.log` and reported as internal errors.
 
 ### G-code output
+- Version in the header (#9): every program gets one new comment line,
+  `(OMNITURN CAM X Y Z)` with the omniturn-cam version that wrote it, after
+  the machine name and before `g40`. All six golden programs gain that line
+  and nothing else. A comment only; no motion or mode changes. The golden
+  test masks this line (`(OMNITURN CAM VERSION)` in the expected files), so a
+  release alone no longer changes them.
 - Machine safeguards (#40): `bushing.cnc` changes by two lines: `m09`
   between the die head's `m05` and `m01`, and `m08` after the knurl's
   `m03s600` (the post now knows coolant was turned off and turns it back on).

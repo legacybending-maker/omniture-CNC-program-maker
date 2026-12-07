@@ -2,6 +2,8 @@
 #
 # One entry per golden job (file name without .toml). The hash is the SHA-256
 # of tests/golden/expected/<name>.cnc as it was when it ran on the machine.
+# That file has (OMNITURN CAM VERSION) in place of the real version line
+# (issue #9), so an entry survives a release that changes nothing else.
 # tests/test_golden.py fails if a listed program's output changes, so a change
 # to proven G-code can never slip through as just another updated test file.
 #
