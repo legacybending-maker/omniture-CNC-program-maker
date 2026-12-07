@@ -8,6 +8,7 @@ pytest.importorskip("OCP")
 import stepparts as sp  # noqa: E402
 
 from omniturn_cam.geometry import Arc  # noqa: E402
+from omniturn_cam.meshimport import import_mesh_body, mesh_components, read_stl  # noqa: E402
 from omniturn_cam.modelimport import import_model  # noqa: E402
 from omniturn_cam.stepimport import StepImportError, import_step  # noqa: E402
 
@@ -37,6 +38,19 @@ def best_end(path, ref):
     return min(results, key=lambda r: deviation(r.od, ref.od))
 
 
+def _compound(*shapes):
+    """Several parts as one shape, so write_stl puts them in one mesh (like an
+    assembly exported to a single STL)."""
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+
+    comp, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(comp)
+    for s in shapes:
+        b.Add(comp, s)
+    return comp
+
+
 @pytest.fixture(scope="module")
 def parts(tmp_path_factory):
     d = tmp_path_factory.mktemp("mesh")
@@ -47,6 +61,7 @@ def parts(tmp_path_factory):
         "manual_ascii": sp.write_stl(d / "manual_ascii.stl", sp.manual_part(), ascii=True),
         "moved_stl": sp.write_stl(d / "moved.stl", sp.move(sp.manual_part(), 10, -5, 30, (1, 1, 0), 63)),
         "bush_3mf": sp.write_3mf(d / "bush.3mf", sp.bushing()),
+        "two_stl": sp.write_stl(d / "two.stl", _compound(sp.manual_part(), sp.move(sp.bushing(), 80, 0, 0))),
     }
 
 
@@ -74,3 +89,55 @@ def test_solidworks_part_files_get_a_clear_message(tmp_path):
     p.write_bytes(b"\x7f\xa2\xc4\xe9")
     with pytest.raises(StepImportError, match="STEP"):
         import_model(p)
+
+
+def test_mesh_components_splits_pieces_largest_first(parts):
+    """One mesh holding two parts (an assembly STL, or a FreeCAD Mesh object)
+    splits into two pieces, largest first, each importing as its own part.
+    Without the split, the axis search would see both parts at once and find
+    an axis through neither (issue #12)."""
+    whole = read_stl(parts["two_stl"])[0]
+    pieces = mesh_components(whole.vertices, whole.triangles, "two")
+    assert len(pieces) == 2
+    assert [p.index for p in pieces] == [0, 1]
+    assert pieces[0].volume > pieces[1].volume
+    assert [p.name for p in pieces] == ["two piece 1", "two piece 2"]
+    # every triangle and vertex ends up in exactly one piece
+    assert sum(len(p.triangles) for p in pieces) == len(whole.triangles)
+    assert sum(len(p.vertices) for p in pieces) == len(whole.vertices)
+    ref = {
+        "manual": import_step(parts["manual_step"], flip=True),
+        "bush": import_step(parts["bush_step"], flip=True),
+    }
+    got = sorted(r.max_dia for r in (import_mesh_body(p) for p in pieces))
+    assert got == pytest.approx(sorted(r.max_dia for r in ref.values()), abs=TOL)
+
+
+def test_mesh_components_of_one_part_and_of_nothing(parts):
+    """A single part comes back whole under its own name; an empty mesh gives
+    an empty list (the caller says "empty mesh"), not an exception."""
+    one = read_stl(parts["manual_stl"])[0]
+    pieces = mesh_components(one.vertices, one.triangles, "manual")
+    assert len(pieces) == 1 and pieces[0].name == "manual"
+    assert len(pieces[0].triangles) == len(one.triangles)
+    assert mesh_components(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)) == []
+
+
+def test_mesh_result_says_where_the_cut_lies(parts):
+    """import_mesh_body fills in axis and radial, so ImportResult.to_model
+    puts profile points back on the mesh. The FreeCAD workbench draws the
+    profile with this; a wrong frame would draw it off the part."""
+    body = read_stl(parts["moved_stl"])[0]
+    r = import_mesh_body(body, flip=True)
+    assert r.axis is not None
+    v = body.vertices
+    for seg in r.od.segments:
+        p = np.array(r.to_model(seg.end.x, seg.end.z))
+        # each corner of the profile is within a fit tolerance of some mesh vertex's ring:
+        # same distance from the axis and same position along it
+        c, d = np.array(r.axis.loc), np.array(r.axis.dir)
+        q, pv = v - c, p - c
+        along, along_p = q @ d, pv @ d
+        rad = np.linalg.norm(q - np.outer(along, d), axis=1)
+        rad_p = np.linalg.norm(pv - along_p * d)
+        assert np.min(np.hypot(along - along_p, rad - rad_p)) < 0.1  # mm

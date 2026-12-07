@@ -28,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .stepimport import ImportResult, Seg, StepImportError, finish_loop
+from .stepimport import Axis, ImportResult, Seg, StepImportError, finish_loop
 
 MESH_SUFFIXES = {".stl", ".3mf"}
 FIT_TOL = 0.02  # mm: how far the fitted lines/arcs may stray from the mesh outline
@@ -492,16 +492,108 @@ def _merge_arcs(segs: list[Seg], P, tol) -> list[Seg]:
     return out
 
 
+# ----------------------------------------------------------------------------- components
+def mesh_components(vertices, triangles, name: str = "Mesh") -> list[MeshBody]:
+    """Split one triangle mesh into its separate pieces (bodies that share no vertex).
+
+    A FreeCAD Mesh object, like an STL of a whole assembly, can hold several
+    parts in one mesh. A STEP file keeps them apart as solids; a mesh doesn't,
+    so the workbench asks this function to find them, the way it lists the
+    solids of a Part object (issue #12).
+
+    Arguments:
+        vertices: (n, 3) points in mm, anything ``np.asarray`` can read.
+        triangles: (m, 3) vertex indices, one row per triangle.
+        name: label for the pieces; each becomes "<name> piece <k>" when
+            there is more than one.
+
+    Returns the pieces largest volume first (the part, usually, before any
+    loose chips of mesh), each with only its own vertices and ``index`` set
+    to its place in the list. An empty mesh returns an empty list.
+
+    Raises nothing for odd input it can read; whether a piece is a turned
+    part is decided later by ``find_mesh_axis``.
+    """
+    # np.asarray turns a list of tuples (what FreeCAD hands over) into an
+    # array without copying one that's already an array.
+    V = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
+    F = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
+    if len(F) == 0:
+        return []
+    # Connected components by "label propagation": every vertex starts with
+    # its own number as its label, and each round every triangle pulls its
+    # three corners down to the smallest label among them. Labels only ever
+    # go down, so the loop must stop; when a round changes nothing, all
+    # vertices joined by triangles share one label. ``labels[labels]`` (pointer
+    # jumping) lets a small label leap across many triangles per round, so a
+    # long part doesn't need one round per triangle along its length.
+    # A plain-Python union-find would read more simply but loop over every
+    # triangle in Python, which is slow on a 200 000-facet print file; these
+    # numpy calls do the loop in C.
+    labels = np.arange(len(V))
+    while True:
+        low = labels[F].min(axis=1)  # smallest label on each triangle
+        new = labels.copy()
+        # np.minimum.at is the "unbuffered" form: when a vertex appears in
+        # several triangles, every one of them is applied, not just the last.
+        for k in range(3):
+            np.minimum.at(new, F[:, k], low)
+        new = new[new]
+        if np.array_equal(new, labels):
+            break
+        labels = new
+    tri_label = labels[F[:, 0]]
+    pieces = []
+    for lab in np.unique(tri_label):
+        tris = F[tri_label == lab]
+        used, local = np.unique(tris, return_inverse=True)
+        pieces.append(MeshBody(0, name, V[used], local.reshape(-1, 3)))
+    # Largest first, so index 0 is the sensible default. sorted() is stable,
+    # and np.unique gave the pieces in a fixed order, so equal volumes keep a
+    # repeatable order too: the same mesh always gives the same index for the
+    # same piece, which a saved SolidIndex relies on.
+    pieces = sorted(pieces, key=lambda b: -b.volume)
+    for i, b in enumerate(pieces):
+        b.index = i
+        if len(pieces) > 1:
+            b.name = f"{name} piece {i + 1}"
+    return pieces
+
+
 # ----------------------------------------------------------------------------- import
 def import_mesh(
     path, body_index: int | None = None, units: str = "inch", flip: bool = False, tol: float = FIT_TOL
 ) -> ImportResult:
+    """Read an STL or 3MF file and return OD/ID profiles, like ``import_step``.
+
+    ``body_index`` picks one object of a 3MF that holds several; ``None`` is
+    fine when there is only one. Raises ``StepImportError`` when the file
+    can't be read or the part doesn't look turned.
+    """
     bodies = read_mesh(path)
     if body_index is None:
         if len(bodies) > 1:
             raise StepImportError(f"{Path(path).name} has {len(bodies)} objects - choose one")
         body_index = 0
-    body = bodies[body_index]
+    return import_mesh_body(bodies[body_index], units, flip, tol)
+
+
+def import_mesh_body(
+    body: MeshBody, units: str = "inch", flip: bool = False, tol: float = FIT_TOL, name: str | None = None
+) -> ImportResult:
+    """OD/ID profiles from one mesh already in memory (a file's object, or a
+    FreeCAD Mesh object's piece).
+
+    This is the mesh twin of ``stepimport.import_solid``: the file import and
+    the FreeCAD workbench both come through here, so a mesh gives the same
+    profile whichever front end read it (issue #12). Keeping the reading
+    (files, FreeCAD) apart from the work on triangles is what makes that
+    possible, and lets the tests check the two against each other.
+
+    The result carries ``axis`` and ``radial`` (where the cut lies in the
+    mesh's own coordinates, mm) so a CAD front end can draw the profile on
+    the part. Raises ``StepImportError`` when the mesh doesn't look turned.
+    """
     c, d, odd = find_mesh_axis(body)
     warnings = ["imported from a mesh: sizes are only as good as the mesh. Check them against the print"]
     if odd > 0.002:
@@ -537,13 +629,27 @@ def import_mesh(
         a = _poly_area(main)
         areas.append(a)
         if best is None or a > best[0] + 1e-9:
-            best = (a, th, main, chains)
+            best = (a, th, main, chains, u)
     if best is None:
         raise StepImportError("cutting the mesh through its axis gave nothing")
-    _, th, main, chains = best
+    _, th, main, chains, u = best
     if areas and (max(areas) - min(areas)) > 1e-3 * max(areas) and odd <= 0.002:
         warnings.append("the outline changes around the axis - the fullest cut was used")
     loop = fit_polyline(main, tol)
+    # The cut's points are (z, r) measured from c along d and u (see _section),
+    # which is exactly the frame ImportResult.to_model expects: axis.loc is
+    # the origin of z, axis.dir its direction, radial the direction of r+.
+    # tuple(float(...)) because numpy values would otherwise leak into the
+    # result, and they print and compare differently from plain floats.
+    axis = Axis(tuple(float(x) for x in c), tuple(float(x) for x in d))
     return finish_loop(
-        loop, flip, units, warnings, body.name, round(math.degrees(th) % 360, 1), tol=max(10 * tol, 0.05)
+        loop,
+        flip,
+        units,
+        warnings,
+        name or body.name,
+        round(math.degrees(th) % 360, 1),
+        tol=max(10 * tol, 0.05),
+        axis=axis,
+        radial=tuple(float(x) for x in u),
     )

@@ -1,8 +1,9 @@
 """The "Turned profile" document object.
 
-A parametric FeaturePython object: it links to a solid in the document and
-holds the OD and ID profiles extracted from it, drawn on the part in the plane
-of the cut. Change the model and recompute, and the profile follows.
+A parametric FeaturePython object: it links to a solid in the document, or to
+a Mesh object (an imported STL or 3MF), and holds the OD and ID profiles
+extracted from it, drawn on the part in the plane of the cut. Change the model
+and recompute, and the profile follows.
 
 No FreeCADGui imports at module level, so documents with profiles open in
 FreeCADCmd too.
@@ -18,6 +19,7 @@ import Part
 
 from omniturn_cam.geometry import Arc, Profile
 from omniturn_cam.job import profile_from_dict, profile_to_dict
+from omniturn_cam.meshimport import MeshBody, import_mesh_body, mesh_components
 from omniturn_cam.stepimport import ImportResult, StepImportError, extend_to_stock, import_solid
 
 from . import icon  # noqa: F401  (also puts omniturn_cam on sys.path)
@@ -39,12 +41,55 @@ def _source_shape(obj):
         return src.Shape
 
 
+def is_mesh_object(src) -> bool:
+    """True for a FreeCAD Mesh object (what File > Import gives for STL/3MF).
+
+    Checked with isDerivedFrom rather than hasattr(src, "Mesh"), so an object
+    that merely has a property called Mesh isn't mistaken for one. Any object
+    built on Mesh::Feature counts, including mesh features from add-ons.
+    """
+    return src is not None and src.isDerivedFrom("Mesh::Feature")
+
+
+def _mesh_pieces(src) -> list[MeshBody]:
+    """The separate pieces of a Mesh object, largest first (see mesh_components).
+
+    ``Mesh.Topology`` gives the points already moved by the object's own
+    Placement, in the coordinates of the container it sits in: the same frame
+    ``Part.getShape`` gives for a solid. So a profile drawn from the result
+    lands on the mesh in the 3D view, just as it does for a solid.
+    """
+    points, facets = src.Mesh.Topology
+    # A FreeCAD Vector unpacks like a tuple of x, y, z, so this list
+    # comprehension gives the plain (n, 3) numbers the core works on. The core
+    # never sees a FreeCAD type (tests/test_layering.py).
+    return mesh_components([tuple(v) for v in points], facets, src.Label)
+
+
 def _solids(obj):
+    """The solids, or the mesh pieces, that SolidIndex picks from.
+
+    One list for both kinds of source, so SolidIndex, the task panel's list
+    and the out-of-range message work the same for a mesh as for a solid.
+    """
+    if is_mesh_object(obj.Source):
+        pieces = _mesh_pieces(obj.Source)
+        if not pieces:
+            raise StepImportError(f"{obj.Source.Label} is an empty mesh")
+        return pieces
     shape = _source_shape(obj)
     solids = shape.Solids
     if not solids:
         raise StepImportError(f"{obj.Source.Label} has no solids")
     return solids
+
+
+def body_size(body) -> tuple[float, float, float]:
+    """Bounding box size (mm) of a solid or a mesh piece, for the task panel."""
+    if isinstance(body, MeshBody):
+        return body.size
+    bb = body.BoundBox
+    return bb.XLength, bb.YLength, bb.ZLength
 
 
 def _profile_edges(prof: Profile, result: ImportResult) -> list:
@@ -105,12 +150,13 @@ class ProfileFeature:
                     setattr(obj, name, value)
                 obj.setEditorMode(name, mode)
 
-        add("App::PropertyLink", "Source", "Profile", "Turned solid the profile comes from")
+        add("App::PropertyLink", "Source", "Profile", "Turned solid or mesh the profile comes from")
         add(
             "App::PropertyInteger",
             "SolidIndex",
             "Profile",
-            "Which solid of the source, when it has more than one (0 = first)",
+            "Which solid of the source, when it has more than one (0 = first). "
+            "For a mesh: which separate piece, largest first",
             0,
         )
         add("App::PropertyEnumeration", "Units", "Profile", "Units the profile is written in")
@@ -192,7 +238,13 @@ class ProfileFeature:
         idx = obj.SolidIndex
         if not 0 <= idx < len(solids):
             raise StepImportError(f"{obj.Source.Label} has {len(solids)} solid(s); SolidIndex {idx} is out of range")
-        result = import_solid(solids[idx], obj.Units, obj.Flip, "freecad", f"{obj.Source.Label} solid {idx + 1}")
+        if isinstance(solids[idx], MeshBody):
+            # A mesh goes through the same core function as an STL/3MF file
+            # in the standalone app (meshimport.import_mesh_body), so the two
+            # give the same profile for the same triangles (issue #12).
+            result = import_mesh_body(solids[idx], obj.Units, obj.Flip, name=f"{obj.Source.Label} mesh {idx + 1}")
+        else:
+            result = import_solid(solids[idx], obj.Units, obj.Flip, "freecad", f"{obj.Source.Label} solid {idx + 1}")
         if obj.RunOutToStock:
             k = MM_PER_INCH if obj.Units == "inch" else 1.0
             stock = obj.StockDiameter.Value / k or result.max_dia
@@ -223,7 +275,8 @@ def source_and_container(source):
 
 
 def make_profile(source, solid_index: int = 0, doc=None, units: str = "inch"):
-    """Create a profile object for `source` (a document object with a solid)."""
+    """Create a profile object for `source` (a document object with a solid,
+    or a Mesh object)."""
     source, container = source_and_container(source)
     doc = doc or source.Document
     obj = doc.addObject("Part::FeaturePython", "TurnedProfile")
