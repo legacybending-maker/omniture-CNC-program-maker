@@ -16,7 +16,7 @@ try:
 except ImportError:  # older FreeCAD shims put the widgets in QtGui
     QtWidgets = QtGui
 
-from .feature import MM_PER_INCH, _solids
+from .feature import MM_PER_INCH, _solids, body_size
 
 PARAMS = "User parameter:BaseApp/Preferences/Mod/OmniTurnCAM"
 
@@ -87,8 +87,10 @@ class ProfileTaskPanel:
         except Exception:
             solids = []
         for i, s in enumerate(solids):
-            bb = s.BoundBox
-            self.solid.addItem(f"{i + 1}: {bb.XLength:.1f} x {bb.YLength:.1f} x {bb.ZLength:.1f} mm", i)
+            # body_size reads a solid's or a mesh piece's size, so one list
+            # serves both kinds of source.
+            sx, sy, sz = body_size(s)
+            self.solid.addItem(f"{i + 1}: {sx:.1f} x {sy:.1f} x {sz:.1f} mm", i)
         self.solid.setCurrentIndex(max(0, min(o.SolidIndex, len(solids) - 1)))
         self.solid.setEnabled(len(solids) > 1)
         self.solid.blockSignals(False)

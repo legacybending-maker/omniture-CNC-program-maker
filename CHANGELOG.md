@@ -47,6 +47,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versions:
 - `docs/machine-verification.md`: software vs physical verification, what to
   record in `verified.toml`, and a 12-test operator checklist for the open
   VERIFY items.
+- **FreeCAD workbench: Extract turned profile works on Mesh objects** (#12).
+  An STL or 3MF imported into FreeCAD gives the same profile as the
+  standalone app's mesh import, drawn on the mesh, with the same "check mesh
+  sizes against the print" warning. A mesh holding several parts is split
+  into its separate pieces, picked like the solids of a Part object (largest
+  first, or the one you clicked).
 - **An ID that gets wider behind a smaller hole is reported** (#4). STEP, STL and
   3MF import warn, e.g. *the ID opens out to X0.525 behind the X0.1875 hole at
   Z-0.015*, and suggest Flip (Z0 at the other end) or cutting it from that end

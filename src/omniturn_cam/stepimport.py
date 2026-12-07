@@ -528,8 +528,8 @@ def finish_loop(
     radial: tuple = (1.0, 0.0, 0.0),
 ) -> ImportResult:
     """Shared by STEP and mesh import: put Z0 at the face, split into OD/ID, convert units.
-    axis/radial say where the cut lies in the model (STEP import), so a CAD front end
-    can draw the profile on the part; mesh import leaves them out."""
+    axis/radial say where the cut lies in the model, so a CAD front end
+    can draw the profile on the part (STEP and mesh import both pass them)."""
     zs = [p[0] for s in loop for p in s.points()]
     zmin, zmax = min(zs), max(zs)
     if flip:
