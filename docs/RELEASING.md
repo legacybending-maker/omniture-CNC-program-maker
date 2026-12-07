@@ -25,6 +25,8 @@ shows), and a `## [X.Y.Z]` heading in `CHANGELOG.md`.
      `## [X.Y.Z] - YYYY-MM-DD`, leaving an empty **Unreleased** at the top;
    - lists, under **G-code output**, every program in `tests/golden/expected/`
      that changed since the last release (`git diff vLAST -- tests/golden/expected/`).
+     The version bump itself changes none of them: the golden test masks the
+     header's version line (`tests/test_golden.py`).
 3. Merge it after review.
 4. Tag the merge commit on `main` and push the tag:
 
@@ -46,7 +48,8 @@ release zip), then reinstall. Before cutting metal with a new release:
 - Read the **G-code output** section of its changelog entry.
 - Re-post a known-good job and compare the program with the one that ran
   last time (`diff OLD.cnc NEW.cnc`). Any difference should be one the
-  changelog explains.
+  changelog explains. The `(OMNITURN CAM X Y Z)` header line always differs
+  between releases; that one is expected (issue #9).
 - Prove out anything that changed: F4 Verify, then single block with the
   feed override down. Then record it in `tests/golden/verified.toml` if it's
   a golden job.

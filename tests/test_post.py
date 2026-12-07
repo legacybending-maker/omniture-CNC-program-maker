@@ -69,6 +69,38 @@ def test_header_annotations_inch_and_metric(lib):
     assert "(UNITS METRIC MM G71)" in metric and "\ng71\n" in metric and "f7620" in metric
 
 
+def test_header_names_the_omniturn_cam_version(lib, monkeypatch):
+    """Issue #9: a program found on the control's disk says which omniturn-cam
+    version wrote it, so a fault can be traced to a release. The dots become
+    spaces because comments may hold only letters, digits and spaces (p2.6).
+
+    monkeypatch (a pytest fixture) swaps the package's __version__ for this
+    test only and puts it back afterwards, so the test doesn't depend on what
+    the current release number happens to be."""
+    import omniturn_cam
+
+    monkeypatch.setattr(omniturn_cam, "__version__", "1.12.3")
+    code = post(make_job(lib, ops=[Drill(t=2, rpm=2000, z=-0.5)]))
+    lines = code.splitlines()
+    assert lines.count("(OMNITURN CAM 1 12 3)") == 1
+    # It sits with the other header comments, before the first code line, so
+    # the operator sees it with the job and machine names.
+    assert lines.index("(OMNITURN CAM 1 12 3)") < lines.index("g40")
+    # The line follows the comment rules, so lint has nothing to say about it
+    # (no "letters digits and spaces" or "long comment" warning either).
+    assert [p for p in lint(code) if "OMNITURN" in p.message or "comment" in p.message] == []
+
+
+def test_version_line_fits_the_default_comment_limit():
+    """The version line is written whole (never cut to max_comment: a cut
+    version would name the wrong release). Make sure it stays inside the
+    default 32-character limit for any plausible version number."""
+    from omniturn_cam.gcode import version_comment
+
+    assert version_comment("0.2.0") == "(OMNITURN CAM 0 2 0)"
+    assert len(version_comment("10.10.10").strip("()")) <= MachineConfig().max_comment
+
+
 def test_tool_call_followed_by_x_and_z(lib):
     code = post(make_job(lib, ops=[Drill(t=2, rpm=2000, z=-0.5, peck=0.1)]))
     lines = code.splitlines()

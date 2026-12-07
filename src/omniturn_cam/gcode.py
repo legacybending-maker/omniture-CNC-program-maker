@@ -85,5 +85,38 @@ def sanitize_comment(text: str, max_len: int = 32) -> str:
     return clean[:max_len].rstrip()
 
 
+def version_comment(version: str | None = None) -> str:
+    """The header line that says which omniturn-cam wrote the program (issue #9).
+
+    A program found on the control's disk months later should say which
+    version of omniturn-cam made it, so a problem can be traced to the release
+    that caused it. Comments may hold only letters, digits and spaces (p2.6),
+    so the dots of "0.2.0" become spaces: ``(OMNITURN CAM 0 2 0)``.
+
+    Args:
+        version: the version to write. ``None`` (the default) means the
+            installed omniturn-cam's own ``__version__``; tests pass one in.
+
+    Returns:
+        The whole program line, parentheses included.
+
+    Why one function for this: the post writes the line and the golden test
+    masks it (tests/test_golden.py). If each built the text itself, a small
+    change to one (say, a different label) would stop the mask matching and
+    every golden file would change with the next release, which is exactly
+    what masking is there to stop. One definition keeps writer and test in step.
+    """
+    if version is None:
+        # Imported here rather than at the top of the file: the package's
+        # __init__ is the one place the version lives (tests/test_release.py
+        # checks it against package.xml and the changelog). A function-level
+        # import is read each call, so a test that swaps __version__ for a
+        # moment (monkeypatch) sees its value.
+        from . import __version__ as version
+    # 32 is the default comment limit (MachineConfig.max_comment); the text is
+    # about 18 characters for any sensible version, so it is never cut.
+    return f"({sanitize_comment('OMNITURN CAM ' + version)})"
+
+
 class PostError(ValueError):
     pass

@@ -13,7 +13,7 @@ import tomllib
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
-from ..gcode import PostError, fmt, sanitize_comment  # noqa: F401  (re-exported)
+from ..gcode import PostError, fmt, sanitize_comment, version_comment  # noqa: F401  (re-exported)
 from ..geometry import Arc, Point, Profile
 from ..job import Job
 from ..operations import Operation, spec_for
@@ -819,6 +819,14 @@ class OmniTurnPost:
             self.comment("UNITS INCH G70")
         self.comment("DIAMETER MODE G72 ABSOLUTE G90")
         self.comment(self.m.name)
+        # Which omniturn-cam wrote this program, e.g. (OMNITURN CAM 0 2 0)
+        # (issue #9): a program found on the control's disk can be traced to
+        # a release. Written with emit(), not comment(): comment() cuts text
+        # to the machine's max_comment, and a cut version ("0 1" for 0.12.0)
+        # would point at the wrong release, which is worse than no line.
+        # The golden test masks this one line so that a release doesn't
+        # change every expected file (tests/test_golden.py).
+        self.emit(version_comment())
         if self.m.max_bar and j.stock.diameter > self.m.max_bar:
             self.warn(
                 f"bar diameter {j.stock.diameter:g} is over the {self.m.max_bar:g} collet "
