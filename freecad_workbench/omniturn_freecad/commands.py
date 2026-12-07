@@ -14,7 +14,11 @@ except ImportError:
     QtWidgets = QtGui
 
 from . import icon
-from .feature import is_profile, make_profile
+
+# can_extract lives in feature.py, not here: this module imports FreeCADGui and
+# Qt, so the tests (which run without the GUI) couldn't import it to check
+# which objects the command accepts.
+from .feature import can_extract, is_mesh, is_profile, make_profile
 
 PARAMS = "User parameter:BaseApp/Preferences/Mod/OmniTurnCAM"
 
@@ -22,11 +26,6 @@ PARAMS = "User parameter:BaseApp/Preferences/Mod/OmniTurnCAM"
 def _message(text, title="OmniTurn CAM", warn=False):
     box = QtWidgets.QMessageBox.warning if warn else QtWidgets.QMessageBox.information
     box(Gui.getMainWindow(), title, text)
-
-
-def _has_solid(obj) -> bool:
-    shape = getattr(obj, "Shape", None)
-    return shape is not None and not shape.isNull() and bool(shape.Solids)
 
 
 def _picked_solid_index(sel, shape) -> int:
@@ -48,8 +47,8 @@ class ExtractProfile:
         return {
             "Pixmap": icon("extract.svg"),
             "MenuText": "Extract turned profile",
-            "ToolTip": "Find the turning axis of the selected solid and pull out its OD and ID "
-            "profiles, ready for omniturn-cam",
+            "ToolTip": "Find the turning axis of the selected solid or mesh (STL/3MF) and pull out "
+            "its OD and ID profiles, ready for omniturn-cam",
         }
 
     def IsActive(self):
@@ -57,18 +56,21 @@ class ExtractProfile:
 
     def Activated(self):
         doc = App.ActiveDocument
-        picks = [s for s in Gui.Selection.getSelectionEx() if _has_solid(s.Object) and not is_profile(s.Object)]
+        picks = [s for s in Gui.Selection.getSelectionEx() if can_extract(s.Object)]
         if not picks:
-            _message("Select the turned part (a solid) in the tree or the 3D view first.")
+            _message("Select the turned part (a solid, or a mesh from an STL/3MF) in the tree or the 3D view first.")
             return
         sel = picks[0]
-        import Part
+        if is_mesh(sel.Object):
+            index = 0  # a mesh object is one body (feature._bodies says why)
+        else:
+            import Part
 
-        try:
-            shape = Part.getShape(sel.Object)
-        except Exception:
-            shape = sel.Object.Shape
-        index = _picked_solid_index(sel, shape)
+            try:
+                shape = Part.getShape(sel.Object)
+            except Exception:
+                shape = sel.Object.Shape
+            index = _picked_solid_index(sel, shape)
         units = App.ParamGet(PARAMS).GetString("Units", "inch")
         doc.openTransaction("Extract turned profile")
         obj = make_profile(sel.Object, index, doc, units)

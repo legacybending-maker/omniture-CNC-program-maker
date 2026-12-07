@@ -16,7 +16,7 @@ try:
 except ImportError:  # older FreeCAD shims put the widgets in QtGui
     QtWidgets = QtGui
 
-from .feature import MM_PER_INCH, _solids
+from .feature import MM_PER_INCH, _bodies, is_mesh
 
 PARAMS = "User parameter:BaseApp/Preferences/Mod/OmniTurnCAM"
 
@@ -83,12 +83,15 @@ class ProfileTaskPanel:
         self.source.setText(o.Source.Label if o.Source else "-")
         self.solid.blockSignals(True)
         try:
-            solids = _solids(o)
+            solids = _bodies(o)
         except Exception:
             solids = []
+        # Say "mesh" in the list so the operator knows the sizes will only be as
+        # good as the triangles (the warning under the list says so too).
+        kind = " (mesh)" if is_mesh(o.Source) else ""
         for i, s in enumerate(solids):
             bb = s.BoundBox
-            self.solid.addItem(f"{i + 1}: {bb.XLength:.1f} x {bb.YLength:.1f} x {bb.ZLength:.1f} mm", i)
+            self.solid.addItem(f"{i + 1}: {bb.XLength:.1f} x {bb.YLength:.1f} x {bb.ZLength:.1f} mm{kind}", i)
         self.solid.setCurrentIndex(max(0, min(o.SolidIndex, len(solids) - 1)))
         self.solid.setEnabled(len(solids) > 1)
         self.solid.blockSignals(False)
