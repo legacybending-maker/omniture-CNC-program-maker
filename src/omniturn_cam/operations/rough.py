@@ -62,6 +62,13 @@ def emit(p: OmniTurnPost, op: Rough) -> None:
             f"T{op.t} {op.cycle.upper()}: shape {prof.name!r} turns back toward the face at Z{uz:g}; "
             "a roughing cycle working from the face can't cut that - check it on F4 Verify"
         )
+    # The other way a shape can be out of reach (issue #4): an ID that gets
+    # wider behind a smaller hole. A warning, not a PostError: a back-boring
+    # bar small enough to pass the hole can cut it, and the post doesn't know
+    # the bar's shank. It only knows the shape asks for something unusual.
+    # bore_opening() returns None for an OD, so no side check is needed here.
+    if (opening := prof.bore_opening()) is not None:
+        p.warn(f"{p.here}: " + opening.describe(f"shape {prof.name!r}") + " - check it on F4 Verify")
     p.call_tool(op, sx, p.job.stock.diameter)
     p.rapid(x=sx)
     p.rapid(z=sz)

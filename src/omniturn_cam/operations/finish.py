@@ -193,6 +193,12 @@ def emit(p: OmniTurnPost, op: Finish) -> None:
     st = p.station(op)
     sx, sz = p.start_point(op, prof)
     comp = resolve_comp(op, prof, st.tool.nose_radius)
+    # Same check and wording as rough.py (issue #4): a finish pass follows
+    # the shape exactly, so an ID that opens out behind a smaller hole drives
+    # the tool tip out past that hole. Possible with a back-boring bar, which
+    # is why this warns instead of refusing.
+    if (opening := prof.bore_opening()) is not None:
+        p.warn(f"{p.here}: " + opening.describe(f"shape {prof.name!r}") + " - check it on F4 Verify")
     p.call_tool(op, sx, p.job.stock.diameter)
     p.rapid(x=sx)
     p.rapid(z=sz)

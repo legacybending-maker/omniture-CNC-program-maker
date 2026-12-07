@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from omniturn_cam.backplot import interpret
-from omniturn_cam.geometry import Arc, Point, Profile
+from omniturn_cam.geometry import Arc, BoreOpening, Point, Profile
 from omniturn_cam.job import Job, Stock, load_job
 from omniturn_cam.lint import lint
 from omniturn_cam.ops import AxialPass, Drill, Face, Finish, Rough
@@ -356,6 +356,141 @@ def test_rough_warns_on_shape_that_turns_back_toward_face(lib):
     warns = []
     post(make_job(lib, {"od": prof}, [Rough(t=1, rpm=2000, profile="od", start_x=0.75, start_z=0.05)]), warnings=warns)
     assert any("turns back" in w for w in warns)
+
+
+# --------------------------------------------------------------------- ID wider behind a smaller hole (#4)
+# A boring bar comes in from the face, so it can only reach diameters it can
+# get to through the narrowest hole in front of them. These pin
+# Profile.bore_opening() and the warnings built on it.
+
+
+def nozzle_id() -> Profile:
+    """The PTD nozzle's ID typed from the orifice end: .1875 for .015, then
+    .275, then a cone out to .525. Wider behind the small hole."""
+    return (
+        Profile(Point(0.1875, 0.0), name="id", side="id")
+        .line(z=-0.015)
+        .line(x=0.275)
+        .line(z=-0.575)
+        .line(0.525, -0.7)
+        .line(z=-1.09)
+    )
+
+
+def nozzle_id_flipped() -> Profile:
+    """The same bore typed from the big end: it only ever gets smaller."""
+    return (
+        Profile(Point(0.525, 0.0), name="id", side="id")
+        .line(z=-0.39)
+        .line(0.275, -0.515)
+        .line(z=-1.075)
+        .line(x=0.1875)
+        .line(z=-1.09)
+    )
+
+
+def test_bore_opening_found_behind_the_orifice():
+    """The opening is at the back of the .1875 hole (Z-.015), and the widest
+    diameter behind it is reported, not just the first step (.275), so the
+    operator sees how much is out of reach."""
+    assert nozzle_id().bore_opening() == BoreOpening(z=-0.015, throat=0.1875, widest=0.525)
+
+
+@pytest.mark.parametrize(
+    "prof",
+    [
+        nozzle_id_flipped(),
+        # A bore with a mouth chamfer (like the bushing fixture): wide at the
+        # face, then smaller. The normal case; it must not warn.
+        Profile(Point(0.56, 0.0), name="id", side="id").line(0.5, -0.03).line(z=-1.25),
+        # A blind drilled hole ending on the drill point at X0.
+        Profile(Point(0.25, 0.0), name="id", side="id").line(z=-0.5).line(0.0, -0.575),
+        # Wider by less than the .0001 tolerance: a rounding difference in a
+        # model, not a feature.
+        Profile(Point(0.5, 0.0), name="id", side="id").line(z=-0.2).line(0.50005, -0.4),
+        # An OD that steps *up* toward the chuck is an ordinary shoulder: the
+        # tool is outside the part. Only an ID can have this problem.
+        Profile(Point(0.25, 0.0), name="od").line(z=-0.2).line(x=0.75).line(z=-0.5),
+        # No segments yet (F2 before anything is typed).
+        Profile(Point(0.5, 0.0), name="id", side="id"),
+    ],
+    ids=["flipped-nozzle", "mouth-chamfer", "blind-drill", "within-tolerance", "od-shoulder", "empty"],
+)
+def test_bore_opening_quiet_on_reachable_shapes(prof):
+    """A warning on shapes that are fine teaches operators to ignore it."""
+    assert prof.bore_opening() is None
+
+
+def _arc_bore(direction: str) -> Profile:
+    """A .5 bore with a half-round (R.1) feature between Z-.2 and Z-.4. Both
+    arc ends are X.5, so a check on segment end points alone sees nothing.
+    Seen on the print (Z+ right, X+ up) and travelling toward the chuck,
+    ccw bows outward (a pocket) and cw bows inward (a bead)."""
+    prof = Profile(Point(0.5, 0.0), name="id", side="id").line(z=-0.2).arc(0.5, -0.4, 0.1, direction)
+    return prof.line(z=-0.6)
+
+
+def test_bore_opening_sees_a_pocket_inside_an_arc():
+    """The pocket bows out to X.7 between two X.5 ends. The check walks the
+    arc's points, so it's found."""
+    opening = _arc_bore("ccw").bore_opening()
+    assert opening is not None
+    assert (opening.z, opening.throat) == (-0.2, 0.5)
+    # .5 + 2 x the .1 radius, on diameter. abs=1e-4, not exact: the check
+    # samples the arc every degree and the samples needn't land on the crest
+    # (here they miss it by about .00001). 1e-4 is the check's own tolerance.
+    assert opening.widest == pytest.approx(0.7, abs=1e-4)
+
+
+def test_bore_opening_sees_the_bore_behind_an_inside_bead():
+    """A bead narrows the bore to X.3; the .5 bore behind it is out of reach
+    through the .3 bead. The throat is the bead's crest (Z-.3), not the
+    entrance."""
+    opening = _arc_bore("cw").bore_opening()
+    assert opening is not None
+    # abs=1e-4 for the same sampling reason as the pocket test above.
+    assert opening.throat == pytest.approx(0.3, abs=1e-4)
+    assert opening.z == pytest.approx(-0.3, abs=1e-2)  # the sample nearest the crest
+    assert opening.widest == pytest.approx(0.5)
+
+
+def test_bore_opening_message_rounds_for_the_operator():
+    """Imported shapes carry 10 decimals; the message shows 4, like the rest."""
+    text = BoreOpening(z=-0.67337412, throat=0.05, widest=0.500287651).describe("the ID")
+    assert "opens out to X0.5003 behind the X0.05 hole at Z-0.6734" in text
+
+
+def _bore_job(lib, prof, op):
+    """make_job plus the .25 boring bar on station 4 (D4), for ID operations."""
+    job = make_job(lib, {"id": prof}, [op], stock=1.0, bore=0.125)
+    job.setup.add(Station(4, lib["bore-bar-250"], d=4))
+    return job
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        Rough(t=4, rpm=1500, profile="id", start_x=0.1, start_z=0.05),
+        Finish(t=4, rpm=1500, profile="id", start_x=0.1, start_z=0.05),
+    ],
+    ids=["rough", "finish"],
+)
+def test_id_rough_and_finish_warn_when_the_bore_opens_out(lib, op):
+    """A shape typed on F2 never goes through import, so the post says it too,
+    naming the operation and tool. A warning, not an error: a back-boring bar
+    small enough to pass the hole can cut it, and the post can't tell. The
+    program is still written."""
+    warns = []
+    code = post(_bore_job(lib, nozzle_id(), op), warnings=warns)
+    assert code
+    hits = [w for w in warns if "opens out" in w]
+    assert len(hits) == 1
+    assert hits[0].startswith(f"operation 1 ({op.label} t4): shape 'id' opens out to X0.525 behind the X0.1875")
+    assert "F4 Verify" in hits[0]
+    # The same bore from the big end: nothing to warn about.
+    warns = []
+    post(_bore_job(lib, nozzle_id_flipped(), op), warnings=warns)
+    assert not any("opens out" in w for w in warns)
 
 
 # --------------------------------------------------------------------- machine state across raw code and M98 (#27)
