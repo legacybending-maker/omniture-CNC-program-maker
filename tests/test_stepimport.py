@@ -53,7 +53,7 @@ def flat(profile):
 
 @pytest.fixture(scope="module")
 def parts():
-    return {name: DATA / f"{name}.step" for name in ("manual", "moved", "bush", "features", "blind", "two")}
+    return {name: DATA / f"{name}.step" for name in ("manual", "moved", "bush", "features", "blind", "two", "nozzle")}
 
 
 @pytest.fixture(params=["ocp", "freecad"], autouse=True)
@@ -106,6 +106,23 @@ def test_cross_hole_and_flat_reported_profile_kept(parts):
     assert flat(r.od) == MANUAL_OD
     text = " ".join(r.warnings)
     assert "not turned" in text and "cross hole" in text and "flat" in text
+
+
+def test_bore_wider_behind_a_smaller_hole_is_reported_and_flip_clears_it(parts):
+    """Issue #4, the PTD nozzle. From the orifice end the ID is .1875 at the
+    face and opens out to .525 behind it: a boring bar from that end would
+    have to pass through the .1875 hole. The old undercut check missed it
+    because Z never turns back. The warning must say where, how big, and
+    suggest Flip; from the other end the bore only gets smaller, so there it
+    must stay quiet (a warning on every import would soon be ignored)."""
+    r = import_step(parts["nozzle"], flip=True)  # Z0 at the orifice
+    assert (r.id.start.x, r.id.start.z) == (0.1875, 0)
+    text = " ".join(r.warnings)
+    assert "opens out to X0.525 behind the X0.1875 hole at Z-0.015" in text
+    assert "Flip" in text
+    r2 = import_step(parts["nozzle"], flip=False)  # Z0 at the big end
+    assert flat(r2.id)[0] == ("L", 0.525, -0.39)
+    assert not any("opens out" in w for w in r2.warnings)
 
 
 def test_multiple_solids_must_be_chosen(parts):

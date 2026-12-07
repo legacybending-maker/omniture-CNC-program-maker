@@ -143,6 +143,29 @@ def blind_hole_dome():
     )
 
 
+# Shaped like the PTD nozzle found in testing (issue #4): .75 OD x 1.09 long,
+# a .1875 orifice .015 deep at the face end, a .275 bore behind it to Z-.575,
+# then a cone out to a .525 bore through the back. Seen from the orifice end
+# the ID gets *wider* behind the small hole, which a boring bar from that end
+# can't reach; seen from the other end it only ever gets smaller.
+def nozzle():
+    r = lambda d: d / 2 * IN
+    z = lambda v: v * IN
+    return revolve(
+        [
+            ("start", (z(0), r(0.1875))),
+            ("line", (z(0), r(0.75))),
+            ("line", (z(-1.09), r(0.75))),
+            ("line", (z(-1.09), r(0.525))),
+            ("line", (z(-0.7), r(0.525))),
+            ("line", (z(-0.575), r(0.275))),
+            ("line", (z(-0.015), r(0.275))),
+            ("line", (z(-0.015), r(0.1875))),
+            ("line", (z(0), r(0.1875))),
+        ]
+    )
+
+
 def write_stl(path, shape, ascii=False, deflection=0.002):
     """Tessellate like a CAD STL export (fine) and write it."""
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
@@ -196,6 +219,7 @@ def make_fixtures(d):
         "features": write(d / "features.step", feat),
         "blind": write(d / "blind.step", blind_hole_dome()),
         "two": write(d / "two.step", manual_part(), move(bushing(), 80, 0, 0)),
+        "nozzle": write(d / "nozzle.step", nozzle()),
     }
 
 

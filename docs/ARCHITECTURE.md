@@ -55,7 +55,7 @@ The only kernel-specific calls are the three in `kernels/`:
 
 | Module | Job |
 |---|---|
-| `geometry.py` | `Profile`: a start point plus `Line` / `Arc` segments, X as diameter, arcs in print terms. Validation, bounds, undercut check, tessellation |
+| `geometry.py` | `Profile`: a start point plus `Line` / `Arc` segments, X as diameter, arcs in print terms. Validation, bounds, the two reach checks (`undercut_z`: Z turning back toward the face; `bore_opening`: an ID wider behind a smaller hole), tessellation |
 | `operations/` | One module per operation type: its dataclass (what the operator fills in), its field labels, menu entry, tool kinds, process-list summary, tool-based defaults and its OmniTurn emitter, registered as one `SPEC = OpSpec(...)`. The package finds the modules itself. `OPERATION_TYPES` maps the job-file `type` to the class |
 | `ops.py` | The operation classes under their old import path (re-exports `operations/`) |
 | `fields.py` | Labels, units and help text for the fields several operations share; builds `OP_MENU`, `OP_TOOL_KINDS` and `OVERRIDES` from the specs. The GUI builds its forms from this |

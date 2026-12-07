@@ -569,6 +569,24 @@ def finish_loop(
                 "(a groove or slot cut from the back) - it can't be reached from the face; "
                 "edit the shape on F2 or machine that feature from the other end"
             )
+    # The undercut check above only sees Z turning back toward the face. A
+    # bore that gets wider behind a smaller hole never turns back in Z (the
+    # PTD nozzle: .1875 orifice at the face, .525 bore behind it), so it needs
+    # its own check (issue #4). Import is the right place to say it, because
+    # the fix is usually here: Flip puts Z0 at the other end, and from there
+    # the same bore only ever gets smaller.
+    #
+    # The `:=` ("walrus") operator assigns and tests in one step: `opening`
+    # is set to the result and the `if` runs only when it isn't None. Without
+    # it we'd call bore_opening() twice or need an extra line before the if.
+    if idp is not None and (opening := idp.bore_opening()) is not None:
+        # Two remedies, because Flip doesn't always help: a through bore
+        # chamfered at both ends opens out at the back whichever end is Z0,
+        # and that back chamfer is cut from the other end as a second job.
+        warnings.append(
+            opening.describe("the ID")
+            + "; try Flip (Z0 at the other end), or cut it from that end as a second operation"
+        )
     rmax = max(p[1] for s in loop for p in s.points())
     return ImportResult(
         od,

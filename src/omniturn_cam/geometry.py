@@ -98,6 +98,54 @@ class Arc:
 Segment = Line | Arc
 
 
+# frozen=True makes instances read-only (assigning to a field raises
+# FrozenInstanceError). It suits a result like this: it describes a fact
+# about the shape at the moment it was checked, so nothing should edit it
+# afterwards. (Every dataclass, frozen or not, also gets == that compares
+# the fields, which is what lets the tests write `== BoreOpening(...)`.)
+@dataclass(frozen=True)
+class BoreOpening:
+    """Where an ID gets wider again behind a smaller hole (issue #4).
+
+    A boring bar comes in from the face, so everything it cuts has to be
+    reachable through the narrowest hole between it and the face. When the
+    bore opens out behind that hole (the PTD nozzle: a .1875 orifice at the
+    face, a .525 bore behind it), the bar's shank can't get past the small
+    hole to cut the big one. The part usually wants boring from the other end.
+
+    A dataclass rather than a bare tuple ``(z, throat, widest)``: the caller
+    writes ``opening.throat``, not ``opening[1]``, so the message can't
+    quietly swap two diameters.
+    """
+
+    z: float  # back end of the narrowest hole: where the bore starts opening out
+    throat: float  # that narrowest diameter, between z and the face
+    widest: float  # the largest diameter anywhere behind z
+
+    def describe(self, subject: str) -> str:
+        """The problem in operator words, e.g. ``describe("shape 'id'")``.
+
+        One method that both the import and the post call, so the two
+        messages can't drift apart. Each caller adds its own advice (Flip at
+        import, F4 Verify at the post) because what to do differs.
+
+        Numbers are rounded to 4 decimals for display only (the stored values
+        stay at full precision): an imported shape carries 10 decimals, and
+        "X0.500287" reads as noise to an operator where "X0.5003" doesn't.
+        """
+
+        # A function defined inside a method is visible only in here. It
+        # keeps the one formatting rule in one place for the three numbers
+        # below. (`:g` drops trailing zeros: 0.5 prints as 0.5, not 0.500000.)
+        def n(v: float) -> str:
+            return f"{round(v, 4):g}"
+
+        return (
+            f"{subject} opens out to X{n(self.widest)} behind the X{n(self.throat)} hole at Z{n(self.z)}: "
+            "a boring bar from the face can't get past the small hole to cut it"
+        )
+
+
 @dataclass
 class Profile:
     """An ordered contour: start point plus line/arc segments."""
@@ -267,6 +315,53 @@ class Profile:
             if seg.end.z > lowest + tol:
                 return round(lowest, 4)
             lowest = min(lowest, seg.end.z)
+        return None
+
+    def bore_opening(self, tol: float = 1e-4) -> BoreOpening | None:
+        """Where an ID gets wider behind a smaller hole, or None (issue #4).
+
+        Walks the shape from its start (the face end, the same assumption
+        undercut_z makes) toward the chuck, keeping the narrowest diameter
+        seen so far. The first point more than ``tol`` wider than that is
+        out of reach of a boring bar coming from the face.
+
+        Only an ID can have this problem. An OD that gets bigger toward the
+        chuck is a normal shoulder: the turning tool is outside the part and
+        never has to pass through anything.
+
+        Args:
+            tol: how much wider (diameter, job units) still counts as the same
+                size. 1e-4 is the tolerance undercut_z uses: a ten-thousandth
+                is rounding in a model, not a feature anyone cuts.
+
+        Returns:
+            A BoreOpening, or None for an OD or an ID that never widens.
+        """
+        if self.side != "id" or not self.segments:
+            return None
+        # polyline() expands arcs and C/R corners into points, so a bore that
+        # bulges out in the middle of an arc is seen, not just at segment
+        # ends. Every point lies on the shape, so sampling can only ever miss
+        # a tiny opening, never invent one. 1 degree steps instead of the
+        # drawing's 5: points half a degree either side of an arc's crest are
+        # at most .000076 x the radius off it on diameter. That's under
+        # .0001 in for arcs up to about 1.3 in radius, and under a tenth of
+        # a micron per mm of radius in a metric job: far below anything
+        # a boring bar's clearance depends on.
+        pts = self.polyline(step_deg=1.0)
+        throat_z, throat = pts[0]
+        # enumerate(..., start=1) numbers the items from 1 instead of 0, so
+        # `i` is this point's index in `pts` (we skipped pts[0] with [1:]).
+        for i, (z, x) in enumerate(pts[1:], start=1):
+            if x > throat + tol:
+                # A generator expression inside max(): it hands max() one
+                # diameter at a time instead of building a whole list first.
+                widest = max(px for _, px in pts[i:])
+                return BoreOpening(z=throat_z, throat=throat, widest=widest)
+            # Still no wider than the throat (within tol): this point is part
+            # of the narrow hole, so the opening, if it comes, is behind it.
+            throat = min(throat, x)
+            throat_z = z
         return None
 
     # -- tessellation for plotting / checks ------------------------------------
