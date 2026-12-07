@@ -55,11 +55,40 @@ class MeshBody:
 
 # ----------------------------------------------------------------------------- reading
 def _weld(tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """STL stores corners per triangle; merge shared corners into vertices."""
+    """Merge the corners of (m, 3, 3) per-triangle corner points into shared
+    vertices, and put the result in one canonical form.
+
+    Returns (vertices (n, 3), triangles (m, 3) of vertex numbers).
+
+    STL stores three corners per triangle, so shared corners have to be merged
+    before the mesh can be cut. Every mesh goes through here, whatever it came
+    from (STL, 3MF, a FreeCAD Mesh object), so that the same triangles always
+    give the same profile (issue #46). Two things make the form canonical:
+
+    - np.unique sorts the points, so point numbers follow the coordinates, not
+      the order some program happened to store them in;
+    - each triangle is turned to start at its lowest point number. Turning
+      (a, b, c) into (b, c, a) keeps the winding, so the facet still faces
+      the same way; swapping two corners would flip it inside out.
+
+    Why it matters: the cut walks the outline from the lowest-numbered edge,
+    and the greedy line/arc fit can split a corner a hair differently from a
+    different start. FreeCAD renumbers points and turns the corners of every
+    triangle when it loads a mesh, which used to move the bushing's chamfer
+    end about .00005" and the moved manual part's bead end up to ~.003".
+    """
     pts = tris.reshape(-1, 3)
     key = np.round(pts / 1e-6).astype(np.int64)
     _, first, inverse = np.unique(key, axis=0, return_index=True, return_inverse=True)
-    return pts[first], inverse.reshape(-1, 3)
+    faces = inverse.reshape(-1, 3)
+    # For each row, how far to turn it: the column of its smallest number.
+    # (shift + [0, 1, 2]) % 3 lists the columns in their new order, and
+    # take_along_axis picks them row by row. Numpy "broadcasts" the (m, 1)
+    # shift against the (3,) column numbers into an (m, 3) table, so this is
+    # one vectorised step instead of a Python loop over thousands of rows.
+    shift = np.argmin(faces, axis=1)[:, None]
+    faces = np.take_along_axis(faces, (shift + np.arange(3)) % 3, axis=1)
+    return pts[first], faces
 
 
 def read_stl(path) -> list[MeshBody]:
@@ -109,6 +138,9 @@ def read_3mf(path) -> list[MeshBody]:
         if tr:
             m = np.array(tr.split(), dtype=np.float64).reshape(4, 3)
             v = v @ m[:3] + m[3] * scale
+        # The same canonical form as STL and FreeCAD meshes (see _weld), so a
+        # 3MF gives the same profile here as it does once loaded into FreeCAD.
+        v, f = _weld(v[f])
         bodies.append(MeshBody(len(bodies), oname, v, f))
     if not bodies:
         raise StepImportError(f"{Path(path).name} has no mesh objects")
@@ -509,17 +541,50 @@ def mesh_components(vertices, triangles, name: str = "Mesh") -> list[MeshBody]:
 
     Returns the pieces largest volume first (the part, usually, before any
     loose chips of mesh), each with only its own vertices and ``index`` set
-    to its place in the list. An empty mesh returns an empty list.
+    to its place in the list. An empty mesh returns an empty list. The pieces
+    are in the same canonical numbering as a file's mesh (see ``_weld``), so
+    a mesh gives the same profile here as from an STL/3MF file, whatever
+    order FreeCAD stored it in.
 
-    Raises nothing for odd input it can read; whether a piece is a turned
-    part is decided later by ``find_mesh_axis``.
+    Raises ``StepImportError`` if a point isn't three finite numbers or a
+    triangle isn't three numbers of points that exist. Whether a piece is a
+    turned part is decided later by ``find_mesh_axis``.
     """
-    # np.asarray turns a list of tuples (what FreeCAD hands over) into an
-    # array without copying one that's already an array.
-    V = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
-    F = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
-    if len(F) == 0:
+    # Why check at all: these numbers come from outside the core (another
+    # program's mesh), and the axis search does linear algebra on them. A NaN
+    # doesn't raise there, it quietly poisons every result, and an index past
+    # the end would raise a bare numpy IndexError that tells the operator
+    # nothing. Validating once at the boundary ("fail fast") turns both into
+    # one clear message before any work is done (issue #46).
+    try:
+        # np.asarray turns a list of tuples (what FreeCAD hands over) into an
+        # array without copying one that's already an array.
+        V = np.asarray(vertices, dtype=np.float64)
+        F = np.asarray(triangles, dtype=np.int64)
+    except (TypeError, ValueError) as e:
+        raise StepImportError(f"{name}: the mesh data can't be read as triangles ({e})") from e
+    # .size is the number of entries in the whole array, so this catches an
+    # empty list however it's shaped.
+    if F.size == 0:
         return []
+    # Check the shape rather than reshape(-1, 3): reshape would quietly turn six
+    # (x, y) pairs into four (x, y, z) points, a wrong mesh instead of an error.
+    # .ndim is the number of dimensions, .shape their sizes: (n, 3) is n rows of 3.
+    if V.ndim != 2 or V.shape[1] != 3 or F.ndim != 2 or F.shape[1] != 3:
+        raise StepImportError(f"{name}: mesh points must be (x, y, z) and triangles three point numbers each")
+    if not np.isfinite(V).all():
+        raise StepImportError(f"{name} has mesh points that aren't numbers (NaN or infinite)")
+    if F.min() < 0 or F.max() >= len(V):
+        raise StepImportError(f"{name} has triangles that refer to points that don't exist")
+    # Renumber exactly the way read_stl does: expand to one corner list per
+    # triangle (V[F] picks rows by index, giving shape (m, 3, 3)) and weld it
+    # again. The triangles are already indexed, so why bother? FreeCAD numbers
+    # points and orders corners its own way, and the cut depends on that
+    # numbering (_weld explains how). One canonical form makes the profile
+    # depend only on the triangles, not on which program numbered them: the
+    # same idea as the post's "same job in, same bytes out" rule. Doing it
+    # before the split also gives the pieces a repeatable order (below).
+    V, F = _weld(V[F])
     # Connected components by "label propagation": every vertex starts with
     # its own number as its label, and each round every triangle pulls its
     # three corners down to the smallest label among them. Labels only ever

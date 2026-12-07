@@ -242,6 +242,36 @@ def test_mesh_object_matches_the_standalone_stl_import(doc, tmp_path):
     assert data["max_dia"] == pytest.approx(want.max_dia, abs=1e-5)
 
 
+def test_imported_stl_gives_exactly_the_standalone_profile(doc, tmp_path):
+    """An STL opened with File > Import gives the standalone app's profile to
+    the last digit, for both ends of the part (issue #46).
+
+    Mesh.insert (what File > Import runs) renumbers the points and turns each
+    triangle's corners round. Before meshimport._weld put every mesh in one
+    canonical order, that moved where the line/arc fit split a corner, so the
+    same file gave two slightly different profiles in the two front ends. The
+    test above builds the mesh in memory, which keeps FreeCAD's own order and
+    so can't see this; this one goes through a real file import.
+    """
+    import Mesh
+
+    stl = tmp_path / "bush.stl"
+    add_mesh(doc, "bush").Mesh.write(str(stl))
+    Mesh.insert(str(stl), doc.Name)
+    src = doc.Objects[-1]
+    prof = make_profile(src)
+    prof.RunOutToStock = False
+    for flip in (False, True):
+        prof.Flip = flip
+        doc.recompute()
+        got, _ = profiles_of(prof)
+        want = import_mesh(stl, flip=flip)
+        # profile_to_dict is what a job file stores, so equal dicts mean the
+        # two front ends would write the same shape into the job.
+        assert profile_to_dict(got["od"]) == profile_to_dict(want.od)
+        assert profile_to_dict(got["id"]) == profile_to_dict(want.id)
+
+
 def test_mesh_object_agrees_with_the_exact_step_profile(doc):
     """Against the exact solid, a mesh is good to MESH_TOL (the same promise
     test_meshimport.py makes for STL files): sizes, and a bore found."""
