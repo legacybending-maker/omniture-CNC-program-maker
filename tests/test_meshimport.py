@@ -8,7 +8,8 @@ pytest.importorskip("OCP")
 import stepparts as sp  # noqa: E402
 
 from omniturn_cam.geometry import Arc  # noqa: E402
-from omniturn_cam.meshimport import import_mesh_body, mesh_components, read_stl  # noqa: E402
+from omniturn_cam.job import profile_to_dict  # noqa: E402
+from omniturn_cam.meshimport import import_mesh, import_mesh_body, mesh_components, read_mesh, read_stl  # noqa: E402
 from omniturn_cam.modelimport import import_model  # noqa: E402
 from omniturn_cam.stepimport import StepImportError, import_step  # noqa: E402
 
@@ -141,3 +142,62 @@ def test_mesh_result_says_where_the_cut_lies(parts):
         rad = np.linalg.norm(q - np.outer(along, d), axis=1)
         rad_p = np.linalg.norm(pv - along_p * d)
         assert np.min(np.hypot(along - along_p, rad - rad_p)) < 0.1  # mm
+
+
+# ----------------------------------------------------------------------------- mesh numbering (issue #46)
+# The FreeCAD workbench hands the core triangles FreeCAD has numbered its own
+# way (mesh_components + import_mesh_body). These tests hold that path to the
+# file path, without needing FreeCAD.
+
+
+@pytest.mark.parametrize("turn", ["all by one", "all by two", "at random"])
+def test_mesh_numbering_doesnt_change_the_profile(parts, turn):
+    """The same triangles, numbered and ordered differently, give the same
+    profile to the last digit. FreeCAD renumbers points and turns triangle
+    corners round when it loads an STL; before the canonical form in
+    meshimport._weld that moved the end of an arc, so the same file gave two
+    different profiles in the two front ends.
+
+    The moved manual part is used because it shows the problem for every
+    reordering tried (it has the bead arc, where the fit is most sensitive);
+    some meshes and orderings happen not to, which would let a broken
+    _weld through."""
+    path = parts["moved_stl"]
+    body = read_mesh(path)[0]
+    # A fixed seed, so a failure can be reproduced exactly.
+    rng = np.random.default_rng(1)
+    order = rng.permutation(len(body.vertices))  # new number -> old number
+    new_number = np.argsort(order)  # old number -> new number
+    tris = new_number[body.triangles]
+    # Turn the triangles' corners round (b, c, a): same facet, same winding.
+    # One number per triangle, as a column ([:, None] makes it (m, 1)), so
+    # take_along_axis gets an (m, 3) table of column numbers.
+    steps = {"all by one": np.ones(len(tris), int), "all by two": np.full(len(tris), 2)}
+    shift = steps.get(turn, rng.integers(0, 3, len(tris)))[:, None]
+    tris = np.take_along_axis(tris, (shift + np.arange(3)) % 3, axis=1)
+    (renumbered,) = mesh_components(body.vertices[order].tolist(), tris.tolist(), "manual")
+    for flip in (False, True):
+        want = import_mesh(path, flip=flip)
+        got = import_mesh_body(renumbered, flip=flip)
+        assert profile_to_dict(got.od) == profile_to_dict(want.od)
+
+
+@pytest.mark.parametrize(
+    ("points", "triangles", "message"),
+    [
+        ([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 3)], "don't exist"),
+        ([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, -1, 2)], "don't exist"),
+        ([(0, 0, 0), (1, 0, float("nan")), (0, 1, 0)], [(0, 1, 2)], "NaN"),
+        ([(0, 0, 0), (1, 0, float("inf")), (0, 1, 0)], [(0, 1, 2)], "NaN or infinite"),
+        ([(0, 0), (1, 0), (0, 1), (1, 1), (2, 2), (3, 3)], [(0, 1, 2)], r"\(x, y, z\)"),
+        ([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1)], "three point numbers"),
+        ([(0, 0, 0), (1, 0, 0), "abc"], [(0, 1, 2)], "can't be read"),
+    ],
+)
+def test_bad_mesh_data_is_refused_with_a_clear_message(points, triangles, message):
+    """Triangles from another program are checked before any maths runs on
+    them. A NaN would otherwise poison the axis fit without raising, a bad
+    point number would give a bare numpy IndexError, and six (x, y) pairs
+    must not quietly become four (x, y, z) points."""
+    with pytest.raises(StepImportError, match=message):
+        mesh_components(points, triangles, "part")

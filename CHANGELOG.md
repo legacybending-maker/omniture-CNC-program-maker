@@ -78,6 +78,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versions:
   as written. Docs only; no change to any program.
 
 ### Fixed
+- **A mesh gives the same profile in FreeCAD as in the standalone app**
+  (#46). FreeCAD renumbers a mesh's points and turns its triangles' corners
+  round when it imports an STL, and the line/arc fit depended on that order,
+  so the same file could give a profile a few ten-thousandths different at an
+  arc end in the two front ends. Every mesh (STL, 3MF, FreeCAD Mesh object)
+  is now put in one standard order first. As a side effect, a profile
+  imported from some STL/3MF files can come out slightly different from
+  before where an arc meets a line (one test part moved .0027" at a bead
+  end, still within the mesh tolerance of the CAD outline). Shapes already
+  saved in job files don't change. No change to G-code output.
+- **Bad mesh data from FreeCAD is refused with a clear message** (#46):
+  points that aren't numbers, triangles that name points that don't exist,
+  or data that isn't (x, y, z) points, instead of a wrong profile or a bare
+  numpy error.
 - **Comp lead-in (#40).** A finish pass whose D-word move is shorter than the
   nose radius is refused (p2.32: the tool must be off the part by at least
   the nose radius when comp turns on). It used to accept, e.g., a .001
