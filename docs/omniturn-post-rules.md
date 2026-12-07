@@ -10,6 +10,7 @@ The reference machine is a **Hardinge HLV-H toolroom lathe retrofitted with the 
 
 ## File format
 - Plain text, filename max 8 characters, extension .txt, .cnc, or none (2.8)
+- Header comments: job name, description, units, modes, the machine name, and which omniturn-cam version wrote the program, e.g. `(OMNITURN CAM 0 2 0)` (issue #9). Comments may hold only letters, digits and spaces (2.6), so the version's dots become spaces. The version line is never cut to `max_comment`: a cut version would name the wrong release.
 - Header block: `g90g72g94f300` (absolute, diameter mode, IPM, rapid feed) (2.6). X defaults to RADIUS mode (G73) unless G72 is given (2.10, 2.37)
 - G70 inch is the default; G71 metric is modal and survives until G70 or power-off, so put G70/G71 at the start of every program (2.37). In G71 the F words are mm/min or mm/rev, so the "rapid" feed is F7620, not F300.
 - Lowercase letters recommended to avoid O-vs-0 mistakes (2.6)

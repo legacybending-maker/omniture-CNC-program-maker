@@ -13,6 +13,12 @@ When a change to the output is intended:
 
 then review the diff of tests/golden/expected/ line by line and say in the PR
 that the output changed and why. Never regenerate them just to make a test pass.
+
+One line is masked: the header's version line, e.g. ``(OMNITURN CAM 0 2 0)``
+(issue #9). The expected files hold ``(OMNITURN CAM VERSION)`` in its place, so
+cutting a release doesn't change every golden file and bury the real G-code
+changes in noise. The mask is exact: the program must contain the line for
+*this* version, once, or the test fails; nothing else is masked.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from pathlib import Path
 
 import pytest
 
+from omniturn_cam.gcode import version_comment
 from omniturn_cam.job import load_job
 from omniturn_cam.ops import OPERATION_TYPES
 from omniturn_cam.post import MachineConfig, post
@@ -48,12 +55,45 @@ def lib():
     return ToolLibrary.load(EXAMPLES / "tools.toml")
 
 
+# What the expected files hold in place of the version line. Not a version
+# number on purpose: it can never be mistaken for a real release.
+VERSION_MASK = "(OMNITURN CAM VERSION)"
+
+
+def mask_version(code: str) -> str:
+    """Replace the header's version line with ``VERSION_MASK``.
+
+    Args:
+        code: a whole program as the post wrote it.
+
+    Returns:
+        The same program with that one line replaced.
+
+    Raises:
+        pytest.fail: when the line for the installed version isn't there
+        exactly once. A mask that quietly matched nothing would let the
+        version line go missing (or show the wrong version) unnoticed.
+
+    Whole lines are compared (``splitlines``) rather than using
+    ``str.replace``, so the mask can only ever swap a line that is exactly
+    the version comment, never text inside another line.
+    """
+    line = version_comment()
+    lines = code.splitlines(keepends=True)  # keepends: keep each "\n" so joining gives the same bytes
+    hits = [i for i, text in enumerate(lines) if text.rstrip("\r\n") == line]
+    if len(hits) != 1:
+        pytest.fail(f"expected the version line {line} exactly once in the program, found it {len(hits)} times")
+    i = hits[0]
+    lines[i] = VERSION_MASK + lines[i][len(line) :]  # keep the original line ending
+    return "".join(lines)
+
+
 def _post(path: Path, lib) -> tuple[str, list[str]]:
     job = load_job(path, lib)
     # Always the built-in machine profile: never the developer's ~/.config one.
     warns: list[str] = []
     code = post(job, MachineConfig.for_units(job.units), warnings=warns)
-    return code, warns
+    return mask_version(code), warns
 
 
 def _compare(path: Path, actual: str, what: str) -> None:
@@ -81,6 +121,21 @@ def test_program_matches_golden(path, lib):
     code, warns = _post(path, lib)
     _compare(EXPECTED / f"{path.stem}.cnc", code, f"G-code for {path.name}")
     _compare(EXPECTED / f"{path.stem}.warn", "".join(w + "\n" for w in warns), f"post warnings for {path.name}")
+
+
+def test_version_mask_swaps_only_the_version_line():
+    """The mask must hide the version and nothing else: if it touched any other
+    line, a real G-code change on that line could pass the golden test unseen."""
+    code = f"(BUSH01)\n{version_comment()}\ng40\n"
+    assert mask_version(code) == f"(BUSH01)\n{VERSION_MASK}\ng40\n"
+
+
+def test_version_mask_fails_when_the_line_is_missing_or_wrong():
+    """A program with no version line, or another version's line, fails the
+    golden test instead of being masked into a pass."""
+    for code in ["(BUSH01)\ng40\n", f"{version_comment('9.9.9')}\ng40\n"]:
+        with pytest.raises(pytest.fail.Exception, match="exactly once"):
+            mask_version(code)
 
 
 def test_golden_jobs_cover_every_operation(lib):

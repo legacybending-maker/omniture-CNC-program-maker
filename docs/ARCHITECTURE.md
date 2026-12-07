@@ -80,6 +80,8 @@ These hold for every program the post writes. Each has a test.
 
 1. **Output is deterministic.** The same job, tool library and machine profile
    always give byte-identical output. No timestamps, no dict-order surprises.
+   The header names the omniturn-cam version, so output changes between
+   releases on that one line; the golden test masks it (issue #9).
    (`tests/test_golden.py`)
 2. **Output follows the manual.** Every generated program passes `lint` with no
    errors before it is returned; a rule break raises `PostError` instead of
