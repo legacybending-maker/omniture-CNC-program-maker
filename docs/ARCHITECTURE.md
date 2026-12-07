@@ -70,7 +70,7 @@ The only kernel-specific calls are the three in `kernels/`:
 | `post/external.py` | Reads raw lines and include-file subroutines and says which `MachineState` fields they could change. Only ever forgets; anything it can't account for forgets everything |
 | `lint.py` | Checks any program (generated or hand-written) against the manual's formatting rules |
 | `backplot.py` | Interprets a program back into moves for drawing and for the travel check. Never guesses: anything it can't read truthfully is a `ProgramError` with the line number (`UnsupportedProgram` for legal code it can't follow); arcs (R or I/K) are drawn round the centre the words give, with a rounding allowance worked out from the program's decimals |
-| `stepimport.py`, `meshimport.py`, `modelimport.py` | 3D model → OD/ID profiles |
+| `stepimport.py`, `meshimport.py`, `modelimport.py` | 3D model → OD/ID profiles. Both imports also take a model already in memory (`import_solid`, `import_mesh_body`), which is how the FreeCAD workbench uses them. Every mesh is put in one canonical vertex/triangle order (`meshimport._weld`) so the same triangles give the same profile whoever wrote them |
 | `cli.py` | `omniturn-cam post / lint / plot / gui / step` |
 | `gui/` | `app.py` main window and F-key bar; `screens/` one module per F-key step screen (job, shape, plate, processes, check, program); `forms.py` builds an operation's form from its fields; `widgets.py` the committing editors; tool library editor, STEP dialog. See "The GUI and the job" |
 

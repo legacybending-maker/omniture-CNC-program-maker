@@ -183,7 +183,10 @@ git clone https://github.com/legacybending-maker/omniture-CNC-program-maker Omni
 Restart FreeCAD and pick **OmniTurn CAM** from the workbench list.
 
 1. Select the turned part in the tree or click one of its faces (in an assembly,
-   clicking a face picks that part).
+   clicking a face picks that part). A mesh works too: an STL or 3MF opened
+   with File → Import goes through the same mesh import as the standalone
+   app and gives the same profile. As there, check mesh sizes against the
+   print, and use **Flip** if the face lands at the wrong end.
 2. **Extract turned profile.** The OD (orange) and ID (blue) are drawn on the
    part where it was cut. The task panel sets the units, which end is Z0, the
    bar diameter and the run-out, and lists the segments and anything that

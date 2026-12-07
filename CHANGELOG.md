@@ -47,6 +47,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versions:
 - `docs/machine-verification.md`: software vs physical verification, what to
   record in `verified.toml`, and a 12-test operator checklist for the open
   VERIFY items.
+- **FreeCAD workbench takes meshes (#12).** Extract turned profile works on a
+  Mesh object (an STL or 3MF from File → Import), through the same mesh
+  import as the standalone app; an STL gives exactly the same profile in
+  both. The profile is drawn on the mesh and follows its placement. No change
+  to any program.
 
 ### Changed
 - Each operation type is one file in `operations/` (dataclass, labels, menu
@@ -66,6 +71,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versions:
   as written. Docs only; no change to any program.
 
 ### Fixed
+- **Mesh import no longer depends on how a file numbers its points (#12).**
+  The same triangles stored in a different order (another program's export,
+  or FreeCAD loading the file) could give a profile that differed by up to
+  about .003" where an arc meets a line, because the fit split the corner
+  differently. Every mesh is now put in one canonical order first. Profiles
+  imported from some STL/3MF files can shift by that much at such a corner
+  (on the test parts both the old and the new result stay within .0025" of
+  the CAD outline); re-import and check against the print if you rely on
+  one. No change to any program already in a job file.
 - **Comp lead-in (#40).** A finish pass whose D-word move is shorter than the
   nose radius is refused (p2.32: the tool must be off the part by at least
   the nose radius when comp turns on). It used to accept, e.g., a .001
